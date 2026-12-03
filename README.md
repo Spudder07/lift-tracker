@@ -12,10 +12,17 @@ itself is edited by an agent (Claude Code or Grok) in a JSON file in Dropbox.
 
 | File | Written by | Purpose |
 |---|---|---|
-| `program.json` | **Agents only.** The app creates it once from `data/program.default.json` if missing, then never writes it again | Workouts, exercises, working weights, progression rules |
+| `programs/program-YYYY-MM-DD-HHMM-<agent>.json` | **Agents only, by creating a new file.** Never edit or delete one | Workouts, exercises, working weights, progression rules. The app uses the newest valid file by name |
+| `program.json` | Legacy fallback. The app creates it once from `data/program.default.json` if missing and uses it only when `programs/` has no valid file | Same schema |
 | `log.json` | **The app only.** Agents read it; they write it only for a one-time history import | Every finished workout |
 
 One writer per file is the whole concurrency model. Keep it that way.
+
+**Why a folder of versions.** Grok's Dropbox access can create files but cannot overwrite one, and
+delete-then-recreate leaves a gap the phone could fill. So every program change is a new file. On
+sync the app lists `programs/`, tries the ten newest `program-*.json` files by name, and uses the
+first that parses and validates. Files it skips are named, with the reason, in Settings and in a
+toast. The app never writes to `programs/`.
 
 ## program.json
 
@@ -42,7 +49,9 @@ One writer per file is the whole concurrency model. Keep it that way.
   (ISO date or datetime). Optional per-exercise `increment`, `deload_after_failures`,
   `deload_percent`, `round_to` override `defaults`.
 - `workouts.<key>.exercises[]`: `exercise` (an id from `exercises`), `sets`, `reps`.
-  Optional `rest_seconds` overrides the global rest for that slot.
+  Optional `rest_seconds` overrides the global rest for that slot. Optional `target` (1–15) with
+  `target_set_at` presets the rep goal the circles start at; it applies until he logs that lift
+  after `target_set_at`, then his own last goal carries forward.
 - `placeholder: true` on a workout shows a "not confirmed" tag in the app.
 - **Supersets and rep ranges.** A slot may carry `label` ("A1"), `group` ("A"; consecutive slots
   with the same group are a superset), `reps_min` and `reps_max` instead of `reps`, and a `note`
