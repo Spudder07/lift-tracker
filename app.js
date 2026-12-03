@@ -1,7 +1,7 @@
 // Lift Tracker. The phone logs reps; program.json (edited by agents) says what to lift.
 (function () {
   "use strict";
-  const VERSION = "0.5.0";
+  const VERSION = "0.5.1";
   const K = {
     program: "lt.program",
     log: "lt.log",
@@ -145,6 +145,7 @@
       placeholder: !!w.placeholder,
       wnote: w.note || "",
       touched: false,
+      built_at: isoLocal(),
       started_at: null,
       note: "",
       exercises: w.exercises.map((slot) => {
@@ -174,12 +175,34 @@
 
   function ensureSession() {
     if (!program) return;
-    if (session && session.touched && program.workouts[session.workout]) return;
+    if (session && session.touched && program.workouts[session.workout]) { refreshSession(); return; }
     const key = session && program.workouts[session.workout] && session.chosen ? session.workout : nextWorkoutKey();
     const chosen = session && session.chosen && key === session.workout;
     session = buildSession(key);
     if (chosen) session.chosen = true;
     save(K.session, session);
+  }
+
+  // A started workout keeps what he tapped and edited, but a lift with no set tapped yet takes an
+  // agent's weight or target if it was set after the workout was built or after his own edit.
+  function refreshSession() {
+    const slots = program.workouts[session.workout].exercises;
+    const base = session.built_at || session.started_at || 0;
+    const newer = (agentAt, mineAt) => agentAt && new Date(agentAt) > new Date(mineAt || base);
+    let changed = false;
+    session.exercises.forEach((e, i) => {
+      const slot = slots[i];
+      if (!slot || slot.exercise !== e.exercise || e.sets.some((r) => r != null)) return;
+      const ex = program.exercises[e.exercise];
+      if (!ex) return;
+      if (!e.timed && !e.bodyweight && newer(ex.weight_set_at, e.weight_at)) {
+        e.weight = weightFor(e.exercise); e.weight_at = isoLocal(); changed = true;
+      }
+      if (!e.timed && slot.target != null && newer(slot.target_set_at, e.goal_at)) {
+        e.goal = defaultGoal(e.exercise, slot); e.goal_at = isoLocal(); changed = true;
+      }
+    });
+    if (changed) save(K.session, session);
   }
 
   function touch() {
@@ -289,6 +312,7 @@
           body.querySelectorAll("[data-r]").forEach((b) => b.addEventListener("click", () => { goal = Number(b.dataset.r); draw(); }));
           $("plan-save").addEventListener("click", () => {
             e.goal = goal;
+            e.goal_at = isoLocal();
             e.sets = e.sets.slice(0, sets).concat(Array(Math.max(0, sets - e.sets.length)).fill(null));
             touch();
             closeSheet();
@@ -410,6 +434,7 @@
         $("wt-save").addEventListener("click", () => {
           const v = $("wt").value.trim();
           e.weight = v === "" ? null : Number(v);
+          e.weight_at = isoLocal();
           touch();
           closeSheet();
           render();

@@ -52,6 +52,9 @@ toast. The app never writes to `programs/`.
   Optional `rest_seconds` overrides the global rest for that slot. Optional `target` (1–15) with
   `target_set_at` presets the rep goal the circles start at; it applies until he logs that lift
   after `target_set_at`, then his own last goal carries forward.
+- **A workout already started on the phone** keeps every set tapped and every edit he made, but a
+  lift with no set tapped yet takes an agent's `weight`/`target` when its `*_set_at` is later than
+  when the workout was built or than his own edit to that lift.
 - `placeholder: true` on a workout shows a "not confirmed" tag in the app.
 - **Supersets and rep ranges.** A slot may carry `label` ("A1"), `group` ("A"; consecutive slots
   with the same group are a superset), `reps_min` and `reps_max` instead of `reps`, and a `note`
