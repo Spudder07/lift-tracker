@@ -1,7 +1,7 @@
 // Lift Tracker. The phone logs reps; program.json (edited by agents) says what to lift.
 (function () {
   "use strict";
-  const VERSION = "0.1.0";
+  const VERSION = "0.1.1";
   const K = {
     program: "lt.program",
     log: "lt.log",
@@ -405,7 +405,7 @@
       html += '<div class="banner">Local mode. No Dropbox app key is set in config.js, so workouts stay in this browser only.</div>';
     } else if (!DBX.connected()) {
       html += '<p class="hint">Connect once. Dropbox will show a code; copy it, come back here, and paste it.</p>' +
-        '<div class="btn-row"><button class="pill primary" id="dbx-open">1. Open Dropbox</button></div>' +
+        '<div class="btn-row"><a class="pill primary" id="dbx-open" target="_blank" rel="noopener" style="text-decoration:none">1. Open Dropbox</a></div>' +
         '<input id="dbx-code" class="field" style="margin-top:12px" placeholder="2. Paste the code here" autocomplete="off" autocapitalize="off">' +
         '<div class="btn-row"><button class="pill primary" id="dbx-done">3. Connect</button></div>';
     } else {
@@ -422,7 +422,8 @@
       '<p class="hint">Version ' + VERSION + ". Program changes come from program.json in Dropbox/Apps/LiftTracker.</p>";
     openSheet("Settings", html, () => {
       const on = (id, fn) => $(id) && $(id).addEventListener("click", fn);
-      on("dbx-open", async () => { window.open(await DBX.startAuth(), "_blank"); });
+      // A real link, prepared before the tap: Safari blocks tabs opened after an async step.
+      if ($("dbx-open")) DBX.startAuth().then((url) => { if ($("dbx-open")) $("dbx-open").href = url; });
       on("dbx-done", async () => {
         const code = $("dbx-code").value;
         if (!code.trim()) return toast("Paste the code first");

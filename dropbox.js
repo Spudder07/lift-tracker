@@ -16,8 +16,12 @@
   }
 
   async function startAuth() {
-    const verifier = b64url(crypto.getRandomValues(new Uint8Array(48)));
-    localStorage.setItem(LS.verifier, verifier);
+    // Reuse a pending verifier so reopening Settings never invalidates a code already copied.
+    let verifier = localStorage.getItem(LS.verifier);
+    if (!verifier) {
+      verifier = b64url(crypto.getRandomValues(new Uint8Array(48)));
+      localStorage.setItem(LS.verifier, verifier);
+    }
     const challenge = b64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
     // No redirect_uri: Dropbox shows the code on screen to copy back into the app. This avoids
     // the iPhone home-screen app losing the redirect to Safari.

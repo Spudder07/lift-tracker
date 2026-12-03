@@ -1,5 +1,5 @@
 // Offline shell. Network first so a push to GitHub shows up on the next open; cache when offline.
-const CACHE = "lift-tracker-v2";
+const CACHE = "lift-tracker-v3";
 const SHELL = ["./", "index.html", "styles.css", "app.js", "dropbox.js", "config.js",
   "manifest.webmanifest", "data/program.default.json", "icons/icon-180.png", "icons/icon-192.png", "icons/icon-512.png"];
 
