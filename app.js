@@ -1,7 +1,7 @@
 // Lift Tracker. The phone logs reps; program.json (edited by agents) says what to lift.
 (function () {
   "use strict";
-  const VERSION = "0.3.0";
+  const VERSION = "0.4.0";
   const K = {
     program: "lt.program",
     log: "lt.log",
@@ -103,6 +103,20 @@
     return last.weight;
   }
 
+  // Target reps the circles start at: last session's pick for this lift, the bottom of the range
+  // right after a weight increase, and the top of the range (or the fixed reps) with no history.
+  function defaultGoal(id, slot) {
+    const range = slot.reps_min != null && slot.reps_max != null;
+    const fresh = range ? slot.reps_max : slot.reps;
+    const ex = program.exercises[id];
+    let last = null;
+    for (const w of sortedLog()) for (const e of w.exercises) if (e.exercise === id) last = { ...e, at: w.finished_at };
+    if (!last || last.goal == null) return fresh;
+    if (ex.weight_set_at && new Date(ex.weight_set_at) > new Date(last.at)) return fresh;
+    if (range && last.weight != null && last.sets.every((r) => r >= last.target_reps)) return slot.reps_min;
+    return Math.min(15, Math.max(1, last.goal));
+  }
+
   function nextWorkoutKey() {
     const done = sortedLog();
     const last = done[done.length - 1];
@@ -143,6 +157,7 @@
           weight: timed || bodyweight ? null : weightFor(slot.exercise),
           target_reps: range ? slot.reps_max : slot.reps,
           reps_min: range ? slot.reps_min : null,
+          goal: timed ? slot.reps : defaultGoal(slot.exercise, slot),
           rest_seconds: slot.rest_seconds || null,
           sets: Array(slot.sets).fill(null),
         };
@@ -185,16 +200,18 @@
       const noWeight = e.timed || e.bodyweight;
       const wt = noWeight ? "" : e.weight == null ? '<span class="unset">set weight</span>' : esc(fmtW(e.weight));
       const unit = e.timed ? "s" : "";
-      const reps = e.reps_min != null ? e.reps_min + "–" + e.target_reps : String(e.target_reps);
+      const plan = e.sets.length + "×" + e.goal + unit;
+      const sub = [e.reps_min != null ? "Range " + e.reps_min + "–" + e.target_reps + (e.per_side ? " per side" : "") : e.per_side ? "Per side" : "", e.note]
+        .filter(Boolean).join(" · ");
       html += '<section class="ex' + (e.group ? " in-group" : "") + '"><div class="ex-head"><div class="ex-name">' +
         (e.label ? '<span class="lbl">' + esc(e.label) + "</span>" : "") + esc(e.name) + "</div>" +
-        '<div class="ex-plan">' + e.sets.length + "×" + reps + unit + (e.per_side ? " per side" : "") +
+        '<div class="ex-plan">' + (e.timed ? plan : '<button data-p="' + ei + '">' + plan + "</button>") +
         (noWeight ? "" : ' <button data-w="' + ei + '">' + wt + "</button>") + "</div></div>" +
-        (e.note ? '<div class="ex-note">' + esc(e.note) + "</div>" : "") +
+        (sub ? '<div class="ex-note">' + esc(sub) + "</div>" : "") +
         '<div class="sets">' +
         e.sets.map((r, si) => {
-          const cls = r == null ? "" : r >= (e.reps_min ?? e.target_reps) ? "done" : "short";
-          const face = r == null ? (e.reps_min != null ? '<span class="rng">' + reps + "</span>" : e.target_reps + unit) : r + unit;
+          const cls = r == null ? "" : r >= e.goal ? "done" : "short";
+          const face = r == null ? e.goal + unit : r + unit;
           return '<button class="set ' + cls + '" data-e="' + ei + '" data-s="' + si + '" aria-label="' + esc(e.name) + " set " + (si + 1) + '">' +
             face + "</button>";
         }).join("") +
@@ -225,15 +242,15 @@
     const b = ev.target.closest("button");
     if (!b) return;
     if (b.dataset.w != null) return editWeight(Number(b.dataset.w));
+    if (b.dataset.p != null) return editPlan(Number(b.dataset.p));
     if (b.dataset.s == null) return;
     const e = session.exercises[Number(b.dataset.e)];
     const si = Number(b.dataset.s);
     unlockAudio();
     keepAwake();
-    if (e.reps_min != null) return pickReps(e, si);
     const r = e.sets[si];
     const step = e.timed ? 5 : 1; // timed sets come off in 5-second steps
-    setReps(e, si, r == null ? e.target_reps : r > 0 ? Math.max(0, r - step) : null);
+    setReps(e, si, r == null ? e.goal : r > 0 ? Math.max(0, r - step) : null);
   });
 
   function setReps(e, si, value) {
@@ -243,22 +260,36 @@
     if (value != null) startRest(e, si); else stopRest();
   }
 
-  function pickReps(e, si) {
-    const lo = Math.max(1, e.reps_min - 3), hi = e.target_reps + 3;
-    let btns = "";
-    for (let n = lo; n <= hi; n++) {
-      const cls = n >= e.reps_min && n <= e.target_reps ? "in-range" : "";
-      btns += '<button class="' + cls + (e.sets[si] === n ? " picked" : "") + '" data-n="' + n + '">' + n + "</button>";
-    }
-    openSheet((e.label ? e.label + " " : "") + e.name + ", set " + (si + 1),
-      '<p class="hint">Reps done' + (e.per_side ? " (per side)" : "") + ". Target " + e.reps_min + "–" + e.target_reps +
-      (e.weight != null ? " at " + esc(fmtW(e.weight)) : "") + ".</p>" +
-      '<div class="picker">' + btns + "</div>" +
-      (e.sets[si] != null ? '<div class="btn-row"><button class="pill" data-n="clear">Clear this set</button></div>' : ""),
-      (body) => body.querySelectorAll("[data-n]").forEach((b) => b.addEventListener("click", () => {
-        closeSheet();
-        setReps(e, si, b.dataset.n === "clear" ? null : Number(b.dataset.n));
-      })));
+  // Sets and target reps for this exercise, chosen once; the circles then count down from the target.
+  function editPlan(ei) {
+    const e = session.exercises[ei];
+    let sets = e.sets.length, goal = e.goal;
+    const draw = () => {
+      let setBtns = "", repBtns = "";
+      for (let n = 1; n <= 5; n++) setBtns += '<button data-s="' + n + '" class="' + (n === sets ? "picked" : "") + '">' + n + "</button>";
+      for (let n = 1; n <= 15; n++) {
+        const inRange = e.reps_min != null ? n >= e.reps_min && n <= e.target_reps : n === e.target_reps;
+        repBtns += '<button data-r="' + n + '" class="' + (inRange ? "in-range" : "") + (n === goal ? " picked" : "") + '">' + n + "</button>";
+      }
+      openSheet((e.label ? e.label + " " : "") + e.name,
+        '<p class="hint">Sets</p><div class="picker">' + setBtns + "</div>" +
+        '<p class="hint">Target reps' + (e.per_side ? " per side" : "") +
+        (e.reps_min != null ? " (range " + e.reps_min + "–" + e.target_reps + ")" : "") + "</p>" +
+        '<div class="picker">' + repBtns + "</div>" +
+        '<div class="btn-row"><button class="pill primary" id="plan-save">Done</button></div>',
+        (body) => {
+          body.querySelectorAll("[data-s]").forEach((b) => b.addEventListener("click", () => { sets = Number(b.dataset.s); draw(); }));
+          body.querySelectorAll("[data-r]").forEach((b) => b.addEventListener("click", () => { goal = Number(b.dataset.r); draw(); }));
+          $("plan-save").addEventListener("click", () => {
+            e.goal = goal;
+            e.sets = e.sets.slice(0, sets).concat(Array(Math.max(0, sets - e.sets.length)).fill(null));
+            touch();
+            closeSheet();
+            render();
+          });
+        });
+    };
+    draw();
   }
 
   // Order sets are done in: within a superset, A1 set 1, A2 set 1, A1 set 2, ...
@@ -296,7 +327,7 @@
       restTimer = setInterval(up, 500);
       return;
     }
-    const ok = partners.every((x) => si >= x.sets.length || x.sets[si] >= (x.reps_min ?? x.target_reps));
+    const ok = partners.every((x) => si >= x.sets.length || x.sets[si] >= x.goal);
     const secs = e.rest_seconds || (e.group && partners.length > 1 ? rs.after_round ?? rs.after_success ?? 90 : ok ? rs.after_success ?? 90 : rs.after_failure ?? 300);
     const end = Date.now() + secs * 1000;
     $("rest-label").textContent = (ok || partners.length > 1 ? "Rest" : "Missed reps, rest longer") + ". Next: " + next;
@@ -432,6 +463,7 @@
       exercises: session.exercises.map((e) => ({
         exercise: e.exercise, name: e.name, weight: e.weight, target_reps: e.target_reps,
         ...(e.reps_min != null ? { reps_min: e.reps_min } : {}),
+        ...(e.goal != null ? { goal: e.goal } : {}),
         ...(e.label ? { label: e.label } : {}),
         ...(e.timed ? { timed: true } : {}),
         ...(e.bodyweight ? { bodyweight: true } : {}),
