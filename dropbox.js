@@ -83,7 +83,7 @@
       if (String(err.error_summary || "").startsWith("path/not_found")) return null;
       throw new Error("Dropbox: " + (err.error_summary || "download conflict"));
     }
-    if (!res.ok) throw new Error("Dropbox download failed (" + res.status + ")");
+    if (!res.ok) throw new Error("Dropbox download failed (" + res.status + "): " + (await res.text()).slice(0, 300));
     const meta = JSON.parse(res.headers.get("Dropbox-API-Result") || "{}");
     const text = await res.text();
     let data;
@@ -108,7 +108,7 @@
       err.conflict = true;
       throw err;
     }
-    if (!res.ok) throw new Error("Dropbox upload failed (" + res.status + ")");
+    if (!res.ok) throw new Error("Dropbox upload failed (" + res.status + "): " + (await res.text()).slice(0, 300));
     return res.json();
   }
 

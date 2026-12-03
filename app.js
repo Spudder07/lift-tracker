@@ -1,7 +1,7 @@
 // Lift Tracker. The phone logs reps; program.json (edited by agents) says what to lift.
 (function () {
   "use strict";
-  const VERSION = "0.1.1";
+  const VERSION = "0.1.2";
   const K = {
     program: "lt.program",
     log: "lt.log",
