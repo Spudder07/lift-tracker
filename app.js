@@ -1,7 +1,7 @@
 // Lift Tracker. The phone logs reps; program.json (edited by agents) says what to lift.
 (function () {
   "use strict";
-  const VERSION = "0.1.2";
+  const VERSION = "0.2.0";
   const K = {
     program: "lt.program",
     log: "lt.log",
@@ -124,7 +124,8 @@
       exercises: w.exercises.map((slot) => ({
         exercise: slot.exercise,
         name: program.exercises[slot.exercise].name || slot.exercise,
-        weight: weightFor(slot.exercise),
+        timed: !!(program.exercises[slot.exercise].timed || slot.timed),
+        weight: program.exercises[slot.exercise].timed || slot.timed ? null : weightFor(slot.exercise),
         target_reps: slot.reps,
         rest_seconds: slot.rest_seconds || null,
         sets: Array(slot.sets).fill(null),
@@ -157,14 +158,15 @@
     let html = "";
     if (session.placeholder) html += '<div class="banner">This workout is a placeholder until your history is imported or your program is set.</div>';
     session.exercises.forEach((e, ei) => {
-      const wt = e.weight == null ? '<span class="unset">set weight</span>' : esc(fmtW(e.weight));
+      const wt = e.timed ? "" : e.weight == null ? '<span class="unset">set weight</span>' : esc(fmtW(e.weight));
+      const unit = e.timed ? "s" : "";
       html += '<section class="ex"><div class="ex-head"><div class="ex-name">' + esc(e.name) + "</div>" +
-        '<div class="ex-plan">' + e.sets.length + "×" + e.target_reps + ' <button data-w="' + ei + '">' + wt + "</button></div></div>" +
+        '<div class="ex-plan">' + e.sets.length + "×" + e.target_reps + unit + (e.timed ? "" : ' <button data-w="' + ei + '">' + wt + "</button>") + "</div></div>" +
         '<div class="sets">' +
         e.sets.map((r, si) => {
           const cls = r == null ? "" : r >= e.target_reps ? "done" : "short";
           return '<button class="set ' + cls + '" data-e="' + ei + '" data-s="' + si + '" aria-label="' + esc(e.name) + " set " + (si + 1) + '">' +
-            (r == null ? e.target_reps : r) + "</button>";
+            (r == null ? e.target_reps : r) + unit + "</button>";
         }).join("") +
         "</div></section>";
     });
@@ -197,7 +199,8 @@
     const e = session.exercises[Number(b.dataset.e)];
     const si = Number(b.dataset.s);
     const r = e.sets[si];
-    e.sets[si] = r == null ? e.target_reps : r > 0 ? r - 1 : null;
+    const step = e.timed ? 5 : 1; // timed sets come off in 5-second steps
+    e.sets[si] = r == null ? e.target_reps : r > 0 ? Math.max(0, r - step) : null;
     unlockAudio();
     keepAwake();
     touch();
@@ -348,7 +351,7 @@
       finished_at: isoLocal(),
       note: session.note || "",
       exercises: session.exercises.map((e) => ({
-        exercise: e.exercise, name: e.name, weight: e.weight, target_reps: e.target_reps,
+        exercise: e.exercise, name: e.name, weight: e.weight, target_reps: e.target_reps, ...(e.timed ? { timed: true } : {}),
         sets: e.sets.map((r) => (r == null ? 0 : r)),
       })),
       _pending: true,
@@ -373,7 +376,7 @@
       const mins = w.started_at ? Math.round((new Date(w.finished_at) - new Date(w.started_at)) / 60000) : null;
       return '<button class="hist-item" data-id="' + esc(w.id) + '"><div class="row1"><span>' + esc(w.name) + "</span>" +
         '<span class="meta">' + esc(fmtDay(w.finished_at)) + (mins != null ? " · " + mins + "m" : "") + (w._pending && DBX.connected() ? " · not synced" : "") + "</span></div>" +
-        w.exercises.map((e) => '<div class="hist-ex">' + esc(e.name) + " " + esc(fmtW(e.weight)) + " · " + e.sets.join("/") + "</div>").join("") +
+        w.exercises.map((e) => '<div class="hist-ex">' + esc(e.name) + (e.timed || e.weight == null ? "" : " " + esc(fmtW(e.weight))) + " · " + e.sets.map((x) => x + (e.timed ? "s" : "")).join("/") + "</div>").join("") +
         (w.note ? '<div class="hist-ex">“' + esc(w.note) + "”</div>" : "") + "</button>";
     }).join("") + "</div>" : '<p class="hint">No workouts logged yet.</p>';
     openSheet("History", html, (body) => body.querySelectorAll("[data-id]").forEach((b) => b.addEventListener("click", () => confirmDelete(b.dataset.id))));
