@@ -1,7 +1,7 @@
 // Lift Tracker. The phone logs reps; program.json (edited by agents) says what to lift.
 (function () {
   "use strict";
-  const VERSION = "0.5.1";
+  const VERSION = "0.6.0";
   const K = {
     program: "lt.program",
     log: "lt.log",
@@ -131,9 +131,27 @@
       const setAt = new Date(program.next_workout_set_at || 0);
       if (!done.some((w) => new Date(w.finished_at) > setAt)) return program.next_workout;
     }
-    if (!last) return program.rotation[0];
-    const i = program.rotation.indexOf(last.workout);
-    return program.rotation[(i + 1) % program.rotation.length] || program.rotation[0];
+    return workoutQueue()[0];
+  }
+
+  // When a workout was last finished, or null if never.
+  function lastDone(key) {
+    let at = null;
+    for (const w of sortedLog()) if (w.workout === key) at = w.finished_at;
+    return at;
+  }
+
+  // Rotation workouts, the one done longest ago first (never done first, in rotation order).
+  // Finishing a workout sends it to the bottom, and the top one is next.
+  function workoutQueue() {
+    const keys = program.rotation.filter((k) => program.workouts[k]);
+    const t = (k) => { const at = lastDone(k); return at ? new Date(at).getTime() : -Infinity; };
+    return keys.map((k, i) => [k, i]).sort((a, b) => t(a[0]) - t(b[0]) || a[1] - b[1]).map((x) => x[0]);
+  }
+
+  function shortDate(iso) {
+    const d = new Date(iso);
+    return d.getMonth() + 1 + "/" + d.getDate() + "/" + String(d.getFullYear()).slice(2);
   }
 
   // ---------- session ----------
@@ -186,10 +204,12 @@
   // A started workout keeps what he tapped and edited, but a lift with no set tapped yet takes an
   // agent's weight or target if it was set after the workout was built or after his own edit.
   function refreshSession() {
-    const slots = program.workouts[session.workout].exercises;
+    const w = program.workouts[session.workout];
+    const slots = w.exercises;
+    let changed = false;
+    if (w.name && w.name !== session.name) { session.name = w.name; changed = true; }
     const base = session.built_at || session.started_at || 0;
     const newer = (agentAt, mineAt) => agentAt && new Date(agentAt) > new Date(mineAt || base);
-    let changed = false;
     session.exercises.forEach((e, i) => {
       const slot = slots[i];
       if (!slot || slot.exercise !== e.exercise || e.sets.some((r) => r != null)) return;
@@ -456,12 +476,15 @@
 
   $("btn-title").addEventListener("click", () => {
     if (!program) return;
-    const keys = Object.keys(program.workouts);
+    const queue = workoutQueue();
+    const keys = queue.concat(Object.keys(program.workouts).filter((k) => !queue.includes(k)));
+    const next = nextWorkoutKey();
     const warn = session.touched ? '<p class="hint danger">Switching discards the sets tapped so far.</p>' : "";
     openSheet("Choose workout", warn + '<div class="list">' +
       keys.map((k) => '<button data-k="' + esc(k) + '"><span>' + esc(program.workouts[k].name || k) +
+        '<span class="meta"> - ' + (lastDone(k) ? shortDate(lastDone(k)) + " last" : "not done yet") + "</span>" +
         (program.workouts[k].placeholder ? '<span class="tag">placeholder</span>' : "") + "</span>" +
-        (k === session.workout ? '<span class="check">✓</span>' : k === nextWorkoutKey() ? '<span class="meta">next</span>' : "") + "</button>").join("") +
+        (k === session.workout ? '<span class="check">✓</span>' : k === next ? '<span class="meta">next</span>' : "") + "</button>").join("") +
       "</div>",
       (body) => body.querySelectorAll("[data-k]").forEach((b) => b.addEventListener("click", () => {
         session = buildSession(b.dataset.k);

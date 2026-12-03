@@ -42,7 +42,9 @@ toast. The app never writes to `programs/`.
 }
 ```
 
-- `rotation`: order the workouts cycle in. The next workout is the one after the last logged one.
+- `rotation`: the workouts in play. The next workout is the one finished longest ago (never-done ones
+  first, in rotation order), so finishing a workout sends it to the bottom. The workout list on the
+  phone shows them in that order, each with the date it was last done.
   Optional `next_workout` (a workout key) forces the next session; the app ignores it once a
   workout logged after `next_workout_set_at` exists.
 - `exercises.<id>`: `name`, `weight` (number or `null` for not yet set), `weight_set_at`
