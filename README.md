@@ -89,6 +89,10 @@ For each exercise, from its most recent logged session:
 
 ## log.json
 
+`started_at` is when he tapped **Start**, or, if he never did, when he tapped his first set. Opening
+the app, previewing the workout and editing weights or the plan beforehand do not start the clock
+(since v0.7.0; before that, the first edit did). `finished_at` is when he tapped Finish.
+
 ```json
 {
   "schema_version": 1,

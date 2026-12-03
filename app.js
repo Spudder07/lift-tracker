@@ -1,7 +1,7 @@
 // Lift Tracker. The phone logs reps; program.json (edited by agents) says what to lift.
 (function () {
   "use strict";
-  const VERSION = "0.6.0";
+  const VERSION = "0.7.0";
   const K = {
     program: "lt.program",
     log: "lt.log",
@@ -225,9 +225,11 @@
     if (changed) save(K.session, session);
   }
 
-  function touch() {
+  // Marks the workout as changed. Only Start or the first set tapped starts the clock, so editing
+  // weights or the plan while warming up is not counted as workout time.
+  function touch(start = false) {
     session.touched = true;
-    if (!session.started_at) session.started_at = isoLocal();
+    if (start && !session.started_at) session.started_at = isoLocal();
     save(K.session, session);
   }
 
@@ -274,7 +276,11 @@
   }
 
   function renderElapsed() {
-    if (!session || !session.started_at) { $("elapsed").textContent = "0m"; return; }
+    const started = !!(session && session.started_at);
+    $("btn-start").classList.toggle("hidden", started);
+    $("elapsed").classList.toggle("hidden", !started);
+    $("btn-finish").classList.toggle("primary", started);
+    if (!started) { $("elapsed").textContent = "0m"; return; }
     const m = Math.floor((Date.now() - new Date(session.started_at)) / 60000);
     $("elapsed").textContent = m >= 60 ? Math.floor(m / 60) + "h " + (m % 60) + "m" : m + "m";
   }
@@ -305,7 +311,7 @@
 
   function setReps(e, si, value) {
     e.sets[si] = value;
-    touch();
+    touch(true);
     render();
     if (value != null) startRest(e, si); else stopRest();
   }
@@ -494,6 +500,13 @@
         closeSheet();
         render();
       })));
+  });
+
+  $("btn-start").addEventListener("click", () => {
+    unlockAudio();
+    keepAwake();
+    touch(true);
+    render();
   });
 
   $("btn-finish").addEventListener("click", () => {
