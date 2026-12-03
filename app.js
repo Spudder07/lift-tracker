@@ -1,7 +1,7 @@
 // Lift Tracker. The phone logs reps; program.json (edited by agents) says what to lift.
 (function () {
   "use strict";
-  const VERSION = "0.2.0";
+  const VERSION = "0.3.0";
   const K = {
     program: "lt.program",
     log: "lt.log",
@@ -56,7 +56,8 @@
       if (!Array.isArray(w.exercises)) return "workout " + key + " has no exercise list";
       for (const slot of w.exercises) {
         if (!p.exercises[slot.exercise]) return "workout " + key + " uses unknown exercise " + slot.exercise;
-        if (!(slot.sets > 0) || !(slot.reps > 0)) return "workout " + key + ", " + slot.exercise + ": sets and reps must be positive";
+        const repsOk = slot.reps > 0 || (slot.reps_min > 0 && slot.reps_max >= slot.reps_min);
+        if (!(slot.sets > 0) || !repsOk) return "workout " + key + ", " + slot.exercise + ": needs sets and reps (or reps_min and reps_max)";
       }
     }
     return null;
@@ -86,13 +87,16 @@
     const last = history[history.length - 1];
     if (!last || last.weight == null) return ex.weight ?? null;
     if (ex.weight_set_at && new Date(ex.weight_set_at) > new Date(last.at)) return ex.weight ?? null;
-    const ok = (h) => h.sets.every((r) => r >= h.target_reps);
+    // Fixed reps: every set at target adds weight. Rep range (double progression): every set at the
+    // top adds weight; a set below the bottom is a miss, and misses in a row at one weight deload.
+    const top = (h) => h.sets.every((r) => r >= h.target_reps);
+    const miss = (h) => h.sets.some((r) => r < (h.reps_min ?? h.target_reps));
     const c = exCfg(id);
-    if (ok(last)) return last.weight + c.increment;
+    if (top(last)) return last.weight + c.increment;
     let fails = 0;
     for (let i = history.length - 1; i >= 0; i--) {
       const h = history[i];
-      if (h.weight !== last.weight || ok(h)) break;
+      if (h.weight !== last.weight || !miss(h)) break;
       fails++;
     }
     if (fails >= c.deloadAfter) return Math.floor((last.weight * (1 - c.deloadPct / 100)) / c.roundTo) * c.roundTo;
@@ -118,18 +122,31 @@
       workout: key,
       name: w.name || "Workout " + key,
       placeholder: !!w.placeholder,
+      wnote: w.note || "",
       touched: false,
       started_at: null,
       note: "",
-      exercises: w.exercises.map((slot) => ({
-        exercise: slot.exercise,
-        name: program.exercises[slot.exercise].name || slot.exercise,
-        timed: !!(program.exercises[slot.exercise].timed || slot.timed),
-        weight: program.exercises[slot.exercise].timed || slot.timed ? null : weightFor(slot.exercise),
-        target_reps: slot.reps,
-        rest_seconds: slot.rest_seconds || null,
-        sets: Array(slot.sets).fill(null),
-      })),
+      exercises: w.exercises.map((slot) => {
+        const ex = program.exercises[slot.exercise];
+        const timed = !!(ex.timed || slot.timed);
+        const bodyweight = !!(ex.bodyweight || slot.bodyweight);
+        const range = slot.reps_min != null && slot.reps_max != null;
+        return {
+          exercise: slot.exercise,
+          name: ex.name || slot.exercise,
+          label: slot.label || null,
+          group: slot.group || null,
+          note: slot.note || ex.note || "",
+          per_side: !!(slot.per_side || ex.per_side),
+          timed,
+          bodyweight,
+          weight: timed || bodyweight ? null : weightFor(slot.exercise),
+          target_reps: range ? slot.reps_max : slot.reps,
+          reps_min: range ? slot.reps_min : null,
+          rest_seconds: slot.rest_seconds || null,
+          sets: Array(slot.sets).fill(null),
+        };
+      }),
     };
   }
 
@@ -157,16 +174,29 @@
     $("title-sub").textContent = session.started_at ? fmtDay(session.started_at) : "Next up";
     let html = "";
     if (session.placeholder) html += '<div class="banner">This workout is a placeholder until your history is imported or your program is set.</div>';
+    if (session.wnote) html += '<div class="banner">' + esc(session.wnote) + "</div>";
+    let lastGroup = null;
     session.exercises.forEach((e, ei) => {
-      const wt = e.timed ? "" : e.weight == null ? '<span class="unset">set weight</span>' : esc(fmtW(e.weight));
+      if (e.group !== lastGroup) {
+        const n = session.exercises.filter((x) => x.group && x.group === e.group).length;
+        if (e.group) html += '<div class="group">' + (n > 1 ? "Superset " : "") + esc(e.group) + "</div>";
+        lastGroup = e.group;
+      }
+      const noWeight = e.timed || e.bodyweight;
+      const wt = noWeight ? "" : e.weight == null ? '<span class="unset">set weight</span>' : esc(fmtW(e.weight));
       const unit = e.timed ? "s" : "";
-      html += '<section class="ex"><div class="ex-head"><div class="ex-name">' + esc(e.name) + "</div>" +
-        '<div class="ex-plan">' + e.sets.length + "×" + e.target_reps + unit + (e.timed ? "" : ' <button data-w="' + ei + '">' + wt + "</button>") + "</div></div>" +
+      const reps = e.reps_min != null ? e.reps_min + "–" + e.target_reps : String(e.target_reps);
+      html += '<section class="ex' + (e.group ? " in-group" : "") + '"><div class="ex-head"><div class="ex-name">' +
+        (e.label ? '<span class="lbl">' + esc(e.label) + "</span>" : "") + esc(e.name) + "</div>" +
+        '<div class="ex-plan">' + e.sets.length + "×" + reps + unit + (e.per_side ? " per side" : "") +
+        (noWeight ? "" : ' <button data-w="' + ei + '">' + wt + "</button>") + "</div></div>" +
+        (e.note ? '<div class="ex-note">' + esc(e.note) + "</div>" : "") +
         '<div class="sets">' +
         e.sets.map((r, si) => {
-          const cls = r == null ? "" : r >= e.target_reps ? "done" : "short";
+          const cls = r == null ? "" : r >= (e.reps_min ?? e.target_reps) ? "done" : "short";
+          const face = r == null ? (e.reps_min != null ? '<span class="rng">' + reps + "</span>" : e.target_reps + unit) : r + unit;
           return '<button class="set ' + cls + '" data-e="' + ei + '" data-s="' + si + '" aria-label="' + esc(e.name) + " set " + (si + 1) + '">' +
-            (r == null ? e.target_reps : r) + unit + "</button>";
+            face + "</button>";
         }).join("") +
         "</div></section>";
     });
@@ -198,29 +228,78 @@
     if (b.dataset.s == null) return;
     const e = session.exercises[Number(b.dataset.e)];
     const si = Number(b.dataset.s);
-    const r = e.sets[si];
-    const step = e.timed ? 5 : 1; // timed sets come off in 5-second steps
-    e.sets[si] = r == null ? e.target_reps : r > 0 ? Math.max(0, r - step) : null;
     unlockAudio();
     keepAwake();
+    if (e.reps_min != null) return pickReps(e, si);
+    const r = e.sets[si];
+    const step = e.timed ? 5 : 1; // timed sets come off in 5-second steps
+    setReps(e, si, r == null ? e.target_reps : r > 0 ? Math.max(0, r - step) : null);
+  });
+
+  function setReps(e, si, value) {
+    e.sets[si] = value;
     touch();
     render();
-    if (e.sets[si] != null) startRest(e, si);
-  });
+    if (value != null) startRest(e, si); else stopRest();
+  }
+
+  function pickReps(e, si) {
+    const lo = Math.max(1, e.reps_min - 3), hi = e.target_reps + 3;
+    let btns = "";
+    for (let n = lo; n <= hi; n++) {
+      const cls = n >= e.reps_min && n <= e.target_reps ? "in-range" : "";
+      btns += '<button class="' + cls + (e.sets[si] === n ? " picked" : "") + '" data-n="' + n + '">' + n + "</button>";
+    }
+    openSheet((e.label ? e.label + " " : "") + e.name + ", set " + (si + 1),
+      '<p class="hint">Reps done' + (e.per_side ? " (per side)" : "") + ". Target " + e.reps_min + "–" + e.target_reps +
+      (e.weight != null ? " at " + esc(fmtW(e.weight)) : "") + ".</p>" +
+      '<div class="picker">' + btns + "</div>" +
+      (e.sets[si] != null ? '<div class="btn-row"><button class="pill" data-n="clear">Clear this set</button></div>' : ""),
+      (body) => body.querySelectorAll("[data-n]").forEach((b) => b.addEventListener("click", () => {
+        closeSheet();
+        setReps(e, si, b.dataset.n === "clear" ? null : Number(b.dataset.n));
+      })));
+  }
+
+  // Order sets are done in: within a superset, A1 set 1, A2 set 1, A1 set 2, ...
+  function nextSet() {
+    const groups = [];
+    session.exercises.forEach((x, i) => {
+      const g = x.group || "#" + i;
+      let cur = groups[groups.length - 1];
+      if (!cur || cur.g !== g) { cur = { g, items: [] }; groups.push(cur); }
+      cur.items.push(x);
+    });
+    for (const G of groups) {
+      const n = Math.max(...G.items.map((x) => x.sets.length));
+      for (let s = 0; s < n; s++) for (const x of G.items) if (s < x.sets.length && x.sets[s] == null) return { x, s };
+    }
+    return null;
+  }
 
   let restTimer = null;
   function startRest(e, si) {
-    const allDone = session.exercises.every((x) => x.sets.every((r) => r != null));
-    if (allDone) return stopRest();
+    const nx = nextSet();
+    if (!nx) return stopRest();
+    const next = (nx.x.label ? nx.x.label + " " : "") + nx.x.name + ", set " + (nx.s + 1);
     const rs = program.rest_seconds || {};
-    const ok = e.sets[si] >= e.target_reps;
-    const secs = e.rest_seconds || (ok ? rs.after_success ?? 90 : rs.after_failure ?? 300);
-    const end = Date.now() + secs * 1000;
-    let next = null;
-    for (const x of session.exercises) { const i = x.sets.indexOf(null); if (i >= 0) { next = x.name + ", set " + (i + 1); break; } }
-    $("rest-label").textContent = (ok ? "Rest" : "Missed reps, rest longer") + (next ? ". Next: " + next : "");
-    $("rest").classList.remove("hidden", "over");
+    const partners = e.group ? session.exercises.filter((x) => x.group === e.group) : [e];
+    const roundDone = partners.every((x) => si >= x.sets.length || x.sets[si] != null);
     clearInterval(restTimer);
+    $("rest").classList.remove("hidden", "over");
+    if (!roundDone) {
+      // Mid-superset: no rest, just point at the partner exercise and count up.
+      const t0 = Date.now();
+      $("rest-label").textContent = "Superset. Next: " + next;
+      const up = () => { const a = Math.round((Date.now() - t0) / 1000); $("rest-time").textContent = Math.floor(a / 60) + ":" + String(a % 60).padStart(2, "0"); };
+      up();
+      restTimer = setInterval(up, 500);
+      return;
+    }
+    const ok = partners.every((x) => si >= x.sets.length || x.sets[si] >= (x.reps_min ?? x.target_reps));
+    const secs = e.rest_seconds || (e.group && partners.length > 1 ? rs.after_round ?? rs.after_success ?? 90 : ok ? rs.after_success ?? 90 : rs.after_failure ?? 300);
+    const end = Date.now() + secs * 1000;
+    $("rest-label").textContent = (ok || partners.length > 1 ? "Rest" : "Missed reps, rest longer") + ". Next: " + next;
     let beeped = false;
     const tick = () => {
       const left = Math.round((end - Date.now()) / 1000);
@@ -351,7 +430,11 @@
       finished_at: isoLocal(),
       note: session.note || "",
       exercises: session.exercises.map((e) => ({
-        exercise: e.exercise, name: e.name, weight: e.weight, target_reps: e.target_reps, ...(e.timed ? { timed: true } : {}),
+        exercise: e.exercise, name: e.name, weight: e.weight, target_reps: e.target_reps,
+        ...(e.reps_min != null ? { reps_min: e.reps_min } : {}),
+        ...(e.label ? { label: e.label } : {}),
+        ...(e.timed ? { timed: true } : {}),
+        ...(e.bodyweight ? { bodyweight: true } : {}),
         sets: e.sets.map((r) => (r == null ? 0 : r)),
       })),
       _pending: true,

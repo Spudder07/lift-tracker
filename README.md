@@ -44,6 +44,14 @@ One writer per file is the whole concurrency model. Keep it that way.
 - `workouts.<key>.exercises[]`: `exercise` (an id from `exercises`), `sets`, `reps`.
   Optional `rest_seconds` overrides the global rest for that slot.
 - `placeholder: true` on a workout shows a "not confirmed" tag in the app.
+- **Supersets and rep ranges.** A slot may carry `label` ("A1"), `group` ("A"; consecutive slots
+  with the same group are a superset), `reps_min` and `reps_max` instead of `reps`, and a `note`
+  shown under the exercise. The app orders sets A1 set 1, A2 set 1, A1 set 2, and starts the rest
+  timer (`rest_seconds.after_round`) only when a round is complete. Rep ranges use a number picker
+  and double progression: weight goes up only when every set reaches `reps_max`; a set below
+  `reps_min` is a miss, and `deload_after_failures` misses in a row at one weight deload.
+- `bodyweight: true` (exercise or slot) hides the weight; `per_side: true` labels reps "per side".
+- A workout may carry a `note`, shown as a banner at the top.
 - `timed: true` on an exercise (or a workout slot) makes `reps` mean seconds per set, with no
   weight. Taps take 5 seconds off.
 - `exercises` is the full catalog, including lifts no current workout uses: their ids carry the

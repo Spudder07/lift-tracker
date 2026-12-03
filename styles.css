@@ -113,3 +113,14 @@ textarea.field { min-height: 110px; resize: vertical; }
   background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: 20px; font-size: 14px; max-width: 90vw;
 }
 .hidden { display: none !important; }
+
+/* supersets and rep ranges */
+.group { padding: 18px 16px 0; font-size: 12px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--accent); }
+.ex.in-group { padding-top: 8px; }
+.lbl { display: inline-block; min-width: 26px; color: var(--muted); font-weight: 600; margin-right: 4px; }
+.ex-note { font-size: 13px; color: var(--muted); padding-top: 2px; }
+.set .rng { font-size: 14px; }
+.picker { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin-top: 8px; }
+.picker button { height: 56px; border-radius: 14px; background: var(--card); font-size: 21px; font-weight: 600; color: var(--muted); }
+.picker button.in-range { color: var(--ink); }
+.picker button.picked { background: var(--accent); color: #fff; }
