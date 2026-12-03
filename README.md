@@ -1,0 +1,95 @@
+# Lift Tracker
+
+A home-screen web app for logging lifting workouts. The phone records sets and reps; the program
+itself is edited by an agent (Claude Code or Grok) in a JSON file in Dropbox.
+
+- **Code:** this folder, published to GitHub Pages from the public repo.
+- **Data:** `Dropbox/Apps/LiftTracker/` (on the Mac: `~/Library/CloudStorage/Dropbox/Apps/LiftTracker/`).
+  The app's Dropbox access is scoped to that folder only.
+- `.git/` here carries the Dropbox ignore attribute so Dropbox never syncs it. GitHub is the backup.
+
+## Files in the data folder
+
+| File | Written by | Purpose |
+|---|---|---|
+| `program.json` | **Agents only.** The app creates it once from `data/program.default.json` if missing, then never writes it again | Workouts, exercises, working weights, progression rules |
+| `log.json` | **The app only.** Agents read it; they write it only for a one-time history import | Every finished workout |
+
+One writer per file is the whole concurrency model. Keep it that way.
+
+## program.json
+
+```json
+{
+  "schema_version": 1,
+  "units": "lb",
+  "rotation": ["A", "B", "C"],
+  "rest_seconds": { "after_success": 90, "after_failure": 300 },
+  "defaults": { "increment": 5, "deload_after_failures": 3, "deload_percent": 10, "round_to": 5 },
+  "exercises": {
+    "bench_press": { "name": "Bench Press", "weight": 180, "weight_set_at": "2026-12-03" }
+  },
+  "workouts": {
+    "C": { "name": "Workout C", "exercises": [ { "exercise": "bench_press", "sets": 5, "reps": 5 } ] }
+  }
+}
+```
+
+- `rotation`: order the workouts cycle in. The next workout is the one after the last logged one.
+  Optional `next_workout` (a workout key) forces the next session; the app ignores it once a
+  workout logged after `next_workout_set_at` exists.
+- `exercises.<id>`: `name`, `weight` (number or `null` for not yet set), `weight_set_at`
+  (ISO date or datetime). Optional per-exercise `increment`, `deload_after_failures`,
+  `deload_percent`, `round_to` override `defaults`.
+- `workouts.<key>.exercises[]`: `exercise` (an id from `exercises`), `sets`, `reps`.
+  Optional `rest_seconds` overrides the global rest for that slot.
+- `placeholder: true` on a workout shows a "not confirmed" tag in the app.
+
+### How an agent changes the working weight
+
+Set `weight` and set `weight_set_at` to **now** (`TZ=America/Chicago date -Iseconds`). The app uses
+`weight` whenever `weight_set_at` is later than the last logged session of that exercise;
+otherwise it computes the weight from the log. So an edit always wins, once, and progression
+continues from there.
+
+### Progression the app applies
+
+For each exercise, from its most recent logged session:
+
+1. Every set hit its target reps: next weight = last weight + increment.
+2. Otherwise, count consecutive failed sessions at that same weight. At `deload_after_failures`,
+   next weight = last weight × (1 − `deload_percent`/100), rounded down to `round_to`.
+3. Otherwise repeat the weight.
+
+## log.json
+
+```json
+{
+  "schema_version": 1,
+  "workouts": [
+    {
+      "id": "w-1764773000000-k3f9",
+      "workout": "C",
+      "name": "Workout C",
+      "started_at": "2026-12-03T08:10:00-06:00",
+      "finished_at": "2026-12-03T09:02:00-06:00",
+      "note": "",
+      "exercises": [
+        { "exercise": "bench_press", "name": "Bench Press", "weight": 180, "target_reps": 5, "sets": [5, 5, 5, 4, 3] }
+      ]
+    }
+  ]
+}
+```
+
+`sets` holds reps completed per set; a set left untapped is recorded as `0`. `id` is unique and
+the app merges by it, so an imported history must give each workout its own id.
+
+## Running it locally
+
+```bash
+python3 -m http.server 8765   # run from this folder
+```
+
+Without a Dropbox app key in `config.js` the app runs in local mode, keeping everything in the
+browser. That is only for testing.

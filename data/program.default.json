@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "units": "lb",
+  "rotation": ["A", "B", "C"],
+  "rest_seconds": { "after_success": 90, "after_failure": 300 },
+  "defaults": {
+    "increment": 5,
+    "deload_after_failures": 3,
+    "deload_percent": 10,
+    "round_to": 5
+  },
+  "exercises": {
+    "squat":              { "name": "Squat",              "weight": null, "weight_set_at": "2026-12-03" },
+    "bench_press":        { "name": "Bench Press",        "weight": 180,  "weight_set_at": "2026-12-03" },
+    "barbell_row":        { "name": "Barbell Row",        "weight": null, "weight_set_at": "2026-12-03" },
+    "overhead_press":     { "name": "Overhead Press",     "weight": null, "weight_set_at": "2026-12-03" },
+    "deadlift":           { "name": "Deadlift",           "weight": 135,  "weight_set_at": "2026-12-03", "increment": 10 },
+    "bench_dips":         { "name": "Bench Dips",         "weight": 5,    "weight_set_at": "2026-12-03" },
+    "triceps_pushdown":   { "name": "Triceps Pushdown",   "weight": 65,   "weight_set_at": "2026-12-03" },
+    "hanging_knee_raise": { "name": "Hanging Knee Raise", "weight": 5,    "weight_set_at": "2026-12-03" }
+  },
+  "workouts": {
+    "A": {
+      "name": "Workout A",
+      "placeholder": true,
+      "exercises": [
+        { "exercise": "squat",       "sets": 5, "reps": 5 },
+        { "exercise": "bench_press", "sets": 5, "reps": 5 },
+        { "exercise": "barbell_row", "sets": 5, "reps": 5 }
+      ]
+    },
+    "B": {
+      "name": "Workout B",
+      "placeholder": true,
+      "exercises": [
+        { "exercise": "squat",          "sets": 5, "reps": 5 },
+        { "exercise": "overhead_press", "sets": 5, "reps": 5 },
+        { "exercise": "deadlift",       "sets": 1, "reps": 5 }
+      ]
+    },
+    "C": {
+      "name": "Workout C",
+      "exercises": [
+        { "exercise": "bench_press",        "sets": 5, "reps": 5 },
+        { "exercise": "deadlift",           "sets": 3, "reps": 5 },
+        { "exercise": "bench_dips",         "sets": 5, "reps": 10 },
+        { "exercise": "triceps_pushdown",   "sets": 5, "reps": 5 },
+        { "exercise": "hanging_knee_raise", "sets": 3, "reps": 10 }
+      ]
+    }
+  }
+}

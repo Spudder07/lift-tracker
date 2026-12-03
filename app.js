@@ -1,0 +1,511 @@
+// Lift Tracker. The phone logs reps; program.json (edited by agents) says what to lift.
+(function () {
+  "use strict";
+  const VERSION = "0.1.0";
+  const K = {
+    program: "lt.program",
+    log: "lt.log",
+    deleted: "lt.deleted",
+    session: "lt.session",
+    lastSync: "lt.lastSync",
+  };
+  const $ = (id) => document.getElementById(id);
+  const load = (k, d) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } };
+  const save = (k, v) => localStorage.setItem(k, JSON.stringify(v));
+
+  let program = load(K.program, null);
+  let log = load(K.log, { schema_version: 1, workouts: [] });
+  let session = load(K.session, null);
+  let syncState = "idle";
+  let syncError = "";
+
+  // ---------- helpers ----------
+  function isoLocal(d = new Date()) {
+    const off = -d.getTimezoneOffset();
+    const sign = off >= 0 ? "+" : "-";
+    const pad = (n) => String(Math.floor(Math.abs(n))).padStart(2, "0");
+    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + "T" + pad(d.getHours()) + ":" +
+      pad(d.getMinutes()) + ":" + pad(d.getSeconds()) + sign + pad(off / 60) + ":" + pad(off % 60);
+  }
+  const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const units = () => (program && program.units) || "lb";
+  const fmtW = (w) => (w == null ? "" : String(w) + units());
+  function fmtDay(iso) {
+    const d = new Date(iso);
+    const today = new Date();
+    if (d.toDateString() === today.toDateString()) return "Today";
+    return d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+  }
+  function toast(msg, ms = 2600) {
+    const t = $("toast");
+    t.textContent = msg;
+    t.classList.remove("hidden");
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => t.classList.add("hidden"), ms);
+  }
+  const sortedLog = () => [...log.workouts].sort((a, b) => new Date(a.finished_at) - new Date(b.finished_at));
+
+  // ---------- program ----------
+  function validateProgram(p) {
+    if (!p || typeof p !== "object") return "program.json is empty";
+    if (!p.workouts || typeof p.workouts !== "object") return "program.json has no workouts";
+    if (!p.exercises || typeof p.exercises !== "object") return "program.json has no exercises";
+    if (!Array.isArray(p.rotation) || !p.rotation.length) return "program.json has no rotation";
+    for (const key of p.rotation) if (!p.workouts[key]) return "rotation names workout " + key + ", which does not exist";
+    for (const [key, w] of Object.entries(p.workouts)) {
+      if (!Array.isArray(w.exercises)) return "workout " + key + " has no exercise list";
+      for (const slot of w.exercises) {
+        if (!p.exercises[slot.exercise]) return "workout " + key + " uses unknown exercise " + slot.exercise;
+        if (!(slot.sets > 0) || !(slot.reps > 0)) return "workout " + key + ", " + slot.exercise + ": sets and reps must be positive";
+      }
+    }
+    return null;
+  }
+
+  async function loadDefaultProgram() {
+    const res = await fetch("data/program.default.json", { cache: "no-cache" });
+    return res.json();
+  }
+
+  function exCfg(id) {
+    const d = program.defaults || {};
+    const e = program.exercises[id] || {};
+    return {
+      increment: e.increment ?? d.increment ?? 5,
+      deloadAfter: e.deload_after_failures ?? d.deload_after_failures ?? 3,
+      deloadPct: e.deload_percent ?? d.deload_percent ?? 10,
+      roundTo: e.round_to ?? d.round_to ?? 5,
+    };
+  }
+
+  // Working weight: the agent's weight if set after the last logged session, else progression from the log.
+  function weightFor(id) {
+    const ex = program.exercises[id];
+    const history = [];
+    for (const w of sortedLog()) for (const e of w.exercises) if (e.exercise === id) history.push({ ...e, at: w.finished_at });
+    const last = history[history.length - 1];
+    if (!last || last.weight == null) return ex.weight ?? null;
+    if (ex.weight_set_at && new Date(ex.weight_set_at) > new Date(last.at)) return ex.weight ?? null;
+    const ok = (h) => h.sets.every((r) => r >= h.target_reps);
+    const c = exCfg(id);
+    if (ok(last)) return last.weight + c.increment;
+    let fails = 0;
+    for (let i = history.length - 1; i >= 0; i--) {
+      const h = history[i];
+      if (h.weight !== last.weight || ok(h)) break;
+      fails++;
+    }
+    if (fails >= c.deloadAfter) return Math.floor((last.weight * (1 - c.deloadPct / 100)) / c.roundTo) * c.roundTo;
+    return last.weight;
+  }
+
+  function nextWorkoutKey() {
+    const done = sortedLog();
+    const last = done[done.length - 1];
+    if (program.next_workout && program.workouts[program.next_workout]) {
+      const setAt = new Date(program.next_workout_set_at || 0);
+      if (!done.some((w) => new Date(w.finished_at) > setAt)) return program.next_workout;
+    }
+    if (!last) return program.rotation[0];
+    const i = program.rotation.indexOf(last.workout);
+    return program.rotation[(i + 1) % program.rotation.length] || program.rotation[0];
+  }
+
+  // ---------- session ----------
+  function buildSession(key) {
+    const w = program.workouts[key];
+    return {
+      workout: key,
+      name: w.name || "Workout " + key,
+      placeholder: !!w.placeholder,
+      touched: false,
+      started_at: null,
+      note: "",
+      exercises: w.exercises.map((slot) => ({
+        exercise: slot.exercise,
+        name: program.exercises[slot.exercise].name || slot.exercise,
+        weight: weightFor(slot.exercise),
+        target_reps: slot.reps,
+        rest_seconds: slot.rest_seconds || null,
+        sets: Array(slot.sets).fill(null),
+      })),
+    };
+  }
+
+  function ensureSession() {
+    if (!program) return;
+    if (session && session.touched && program.workouts[session.workout]) return;
+    const key = session && program.workouts[session.workout] && session.chosen ? session.workout : nextWorkoutKey();
+    const chosen = session && session.chosen && key === session.workout;
+    session = buildSession(key);
+    if (chosen) session.chosen = true;
+    save(K.session, session);
+  }
+
+  function touch() {
+    session.touched = true;
+    if (!session.started_at) session.started_at = isoLocal();
+    save(K.session, session);
+  }
+
+  // ---------- render ----------
+  function render() {
+    if (!program) { $("workout").innerHTML = '<div class="banner">Loading program…</div>'; return; }
+    ensureSession();
+    $("title-name").textContent = session.name;
+    $("title-sub").textContent = session.started_at ? fmtDay(session.started_at) : "Next up";
+    let html = "";
+    if (session.placeholder) html += '<div class="banner">This workout is a placeholder until your history is imported or your program is set.</div>';
+    session.exercises.forEach((e, ei) => {
+      const wt = e.weight == null ? '<span class="unset">set weight</span>' : esc(fmtW(e.weight));
+      html += '<section class="ex"><div class="ex-head"><div class="ex-name">' + esc(e.name) + "</div>" +
+        '<div class="ex-plan">' + e.sets.length + "×" + e.target_reps + ' <button data-w="' + ei + '">' + wt + "</button></div></div>" +
+        '<div class="sets">' +
+        e.sets.map((r, si) => {
+          const cls = r == null ? "" : r >= e.target_reps ? "done" : "short";
+          return '<button class="set ' + cls + '" data-e="' + ei + '" data-s="' + si + '" aria-label="' + esc(e.name) + " set " + (si + 1) + '">' +
+            (r == null ? e.target_reps : r) + "</button>";
+        }).join("") +
+        "</div></section>";
+    });
+    $("workout").innerHTML = html;
+    $("btn-note").textContent = session.note ? "Note ✓" : "Note";
+    renderElapsed();
+    renderSyncDot();
+  }
+
+  function renderElapsed() {
+    if (!session || !session.started_at) { $("elapsed").textContent = "0m"; return; }
+    const m = Math.floor((Date.now() - new Date(session.started_at)) / 60000);
+    $("elapsed").textContent = m >= 60 ? Math.floor(m / 60) + "h " + (m % 60) + "m" : m + "m";
+  }
+
+  function renderSyncDot() {
+    const dot = $("sync-dot");
+    dot.className = "sync-dot";
+    if (!DBX.connected()) { dot.classList.add("hidden"); return; }
+    const pending = log.workouts.some((w) => w._pending) || load(K.deleted, []).length;
+    dot.classList.add(syncState === "error" ? "err" : pending || syncState === "busy" ? "pending" : "ok");
+  }
+
+  // ---------- set tapping and rest timer ----------
+  $("workout").addEventListener("click", (ev) => {
+    const b = ev.target.closest("button");
+    if (!b) return;
+    if (b.dataset.w != null) return editWeight(Number(b.dataset.w));
+    if (b.dataset.s == null) return;
+    const e = session.exercises[Number(b.dataset.e)];
+    const si = Number(b.dataset.s);
+    const r = e.sets[si];
+    e.sets[si] = r == null ? e.target_reps : r > 0 ? r - 1 : null;
+    unlockAudio();
+    keepAwake();
+    touch();
+    render();
+    if (e.sets[si] != null) startRest(e, si);
+  });
+
+  let restTimer = null;
+  function startRest(e, si) {
+    const allDone = session.exercises.every((x) => x.sets.every((r) => r != null));
+    if (allDone) return stopRest();
+    const rs = program.rest_seconds || {};
+    const ok = e.sets[si] >= e.target_reps;
+    const secs = e.rest_seconds || (ok ? rs.after_success ?? 90 : rs.after_failure ?? 300);
+    const end = Date.now() + secs * 1000;
+    let next = null;
+    for (const x of session.exercises) { const i = x.sets.indexOf(null); if (i >= 0) { next = x.name + ", set " + (i + 1); break; } }
+    $("rest-label").textContent = (ok ? "Rest" : "Missed reps, rest longer") + (next ? ". Next: " + next : "");
+    $("rest").classList.remove("hidden", "over");
+    clearInterval(restTimer);
+    let beeped = false;
+    const tick = () => {
+      const left = Math.round((end - Date.now()) / 1000);
+      const a = Math.abs(left);
+      $("rest-time").textContent = (left < 0 ? "+" : "") + Math.floor(a / 60) + ":" + String(a % 60).padStart(2, "0");
+      if (left <= 0 && !beeped) {
+        beeped = true;
+        $("rest").classList.add("over");
+        $("rest-label").textContent = "Go" + (next ? ". " + next : "");
+        beep();
+      }
+    };
+    tick();
+    restTimer = setInterval(tick, 500);
+  }
+  function stopRest() { clearInterval(restTimer); $("rest").classList.add("hidden"); }
+  $("rest-close").addEventListener("click", stopRest);
+
+  let audio = null;
+  function unlockAudio() {
+    try {
+      if (!audio) audio = new (window.AudioContext || window.webkitAudioContext)();
+      if (audio.state === "suspended") audio.resume();
+    } catch {}
+  }
+  function beep() {
+    if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
+    if (!audio) return;
+    [0, 0.35].forEach((t) => {
+      const o = audio.createOscillator();
+      const g = audio.createGain();
+      o.frequency.value = 880;
+      g.gain.setValueAtTime(0.25, audio.currentTime + t);
+      g.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + t + 0.25);
+      o.connect(g).connect(audio.destination);
+      o.start(audio.currentTime + t);
+      o.stop(audio.currentTime + t + 0.3);
+    });
+  }
+
+  let wakeLock = null;
+  async function keepAwake() {
+    try { if ("wakeLock" in navigator && !wakeLock) { wakeLock = await navigator.wakeLock.request("screen"); wakeLock.addEventListener("release", () => (wakeLock = null)); } } catch {}
+  }
+
+  // ---------- sheets ----------
+  function openSheet(title, html, bind) {
+    $("sheet-title").textContent = title;
+    $("sheet-body").innerHTML = html;
+    $("sheet").classList.remove("hidden");
+    if (bind) bind($("sheet-body"));
+  }
+  function closeSheet() { $("sheet").classList.add("hidden"); $("sheet-body").innerHTML = ""; }
+  $("sheet-close").addEventListener("click", closeSheet);
+  $("sheet").addEventListener("click", (ev) => { if (ev.target.id === "sheet") closeSheet(); });
+
+  function editWeight(ei) {
+    const e = session.exercises[ei];
+    const step = exCfg(e.exercise).roundTo;
+    openSheet(e.name,
+      '<p class="hint">Weight for this session only. To change your program, ask Claude or Grok.</p>' +
+      '<input id="wt" class="field" type="number" inputmode="decimal" step="any" value="' + (e.weight ?? "") + '">' +
+      '<div class="btn-row"><button class="pill" data-d="-' + step + '">−' + step + '</button><button class="pill" data-d="' + step + '">+' + step + "</button></div>" +
+      '<div class="btn-row"><button class="pill primary" id="wt-save">Use this weight</button></div>',
+      (body) => {
+        body.querySelectorAll("[data-d]").forEach((b) => b.addEventListener("click", () => {
+          const f = $("wt");
+          f.value = Math.max(0, (Number(f.value) || 0) + Number(b.dataset.d));
+        }));
+        $("wt-save").addEventListener("click", () => {
+          const v = $("wt").value.trim();
+          e.weight = v === "" ? null : Number(v);
+          touch();
+          closeSheet();
+          render();
+        });
+      });
+  }
+
+  $("btn-note").addEventListener("click", () => {
+    openSheet("Note",
+      '<textarea id="note" class="field" placeholder="How did it go?">' + esc(session.note) + "</textarea>" +
+      '<div class="btn-row"><button class="pill primary" id="note-save">Save note</button></div>',
+      () => $("note-save").addEventListener("click", () => {
+        session.note = $("note").value;
+        if (session.note) touch(); else save(K.session, session);
+        closeSheet();
+        render();
+      }));
+  });
+
+  $("btn-title").addEventListener("click", () => {
+    if (!program) return;
+    const keys = Object.keys(program.workouts);
+    const warn = session.touched ? '<p class="hint danger">Switching discards the sets tapped so far.</p>' : "";
+    openSheet("Choose workout", warn + '<div class="list">' +
+      keys.map((k) => '<button data-k="' + esc(k) + '"><span>' + esc(program.workouts[k].name || k) +
+        (program.workouts[k].placeholder ? '<span class="tag">placeholder</span>' : "") + "</span>" +
+        (k === session.workout ? '<span class="check">✓</span>' : k === nextWorkoutKey() ? '<span class="meta">next</span>' : "") + "</button>").join("") +
+      "</div>",
+      (body) => body.querySelectorAll("[data-k]").forEach((b) => b.addEventListener("click", () => {
+        session = buildSession(b.dataset.k);
+        session.chosen = true;
+        save(K.session, session);
+        stopRest();
+        closeSheet();
+        render();
+      })));
+  });
+
+  $("btn-finish").addEventListener("click", () => {
+    if (!session.touched || session.exercises.every((e) => e.sets.every((r) => r == null))) return toast("Tap a set first");
+    const open = session.exercises.reduce((n, e) => n + e.sets.filter((r) => r == null).length, 0);
+    const msg = open ? '<p class="hint">' + open + " set" + (open > 1 ? "s" : "") + " not tapped will be logged as 0 reps, which counts as a missed session for that lift.</p>" : '<p class="hint">Log this workout?</p>';
+    openSheet("Finish " + session.name, msg + '<div class="btn-row"><button class="pill" id="fin-no">Keep going</button><button class="pill primary" id="fin-yes">Finish</button></div>',
+      () => {
+        $("fin-no").addEventListener("click", closeSheet);
+        $("fin-yes").addEventListener("click", finishWorkout);
+      });
+  });
+
+  function finishWorkout() {
+    const entry = {
+      id: "w-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
+      workout: session.workout,
+      name: session.name,
+      started_at: session.started_at,
+      finished_at: isoLocal(),
+      note: session.note || "",
+      exercises: session.exercises.map((e) => ({
+        exercise: e.exercise, name: e.name, weight: e.weight, target_reps: e.target_reps,
+        sets: e.sets.map((r) => (r == null ? 0 : r)),
+      })),
+      _pending: true,
+    };
+    log.workouts.push(entry);
+    save(K.log, log);
+    session = null;
+    localStorage.removeItem(K.session);
+    stopRest();
+    closeSheet();
+    if (wakeLock) wakeLock.release().catch(() => {});
+    render();
+    toast("Saved. Next: " + session.name);
+    sync();
+  }
+
+  // ---------- history ----------
+  $("btn-history").addEventListener("click", showHistory);
+  function showHistory() {
+    const items = sortedLog().reverse();
+    const html = items.length ? '<div class="list">' + items.map((w) => {
+      const mins = w.started_at ? Math.round((new Date(w.finished_at) - new Date(w.started_at)) / 60000) : null;
+      return '<button class="hist-item" data-id="' + esc(w.id) + '"><div class="row1"><span>' + esc(w.name) + "</span>" +
+        '<span class="meta">' + esc(fmtDay(w.finished_at)) + (mins != null ? " · " + mins + "m" : "") + (w._pending && DBX.connected() ? " · not synced" : "") + "</span></div>" +
+        w.exercises.map((e) => '<div class="hist-ex">' + esc(e.name) + " " + esc(fmtW(e.weight)) + " · " + e.sets.join("/") + "</div>").join("") +
+        (w.note ? '<div class="hist-ex">“' + esc(w.note) + "”</div>" : "") + "</button>";
+    }).join("") + "</div>" : '<p class="hint">No workouts logged yet.</p>';
+    openSheet("History", html, (body) => body.querySelectorAll("[data-id]").forEach((b) => b.addEventListener("click", () => confirmDelete(b.dataset.id))));
+  }
+  function confirmDelete(id) {
+    const w = log.workouts.find((x) => x.id === id);
+    if (!w) return;
+    openSheet("Delete workout?", '<p class="hint">' + esc(w.name) + ", " + esc(fmtDay(w.finished_at)) + ". This removes it from the log and changes the next weights.</p>" +
+      '<div class="btn-row"><button class="pill" id="del-no">Cancel</button><button class="pill danger" id="del-yes">Delete</button></div>',
+      () => {
+        $("del-no").addEventListener("click", showHistory);
+        $("del-yes").addEventListener("click", () => {
+          log.workouts = log.workouts.filter((x) => x.id !== id);
+          save(K.log, log);
+          if (!w._pending) save(K.deleted, [...load(K.deleted, []), id]);
+          if (!session || !session.touched) session = null;
+          render();
+          showHistory();
+          sync();
+        });
+      });
+  }
+
+  // ---------- settings and Dropbox ----------
+  $("btn-settings").addEventListener("click", showSettings);
+  function showSettings() {
+    let html = "";
+    if (!DBX.enabled()) {
+      html += '<div class="banner">Local mode. No Dropbox app key is set in config.js, so workouts stay in this browser only.</div>';
+    } else if (!DBX.connected()) {
+      html += '<p class="hint">Connect once. Dropbox will show a code; copy it, come back here, and paste it.</p>' +
+        '<div class="btn-row"><button class="pill primary" id="dbx-open">1. Open Dropbox</button></div>' +
+        '<input id="dbx-code" class="field" style="margin-top:12px" placeholder="2. Paste the code here" autocomplete="off" autocapitalize="off">' +
+        '<div class="btn-row"><button class="pill primary" id="dbx-done">3. Connect</button></div>';
+    } else {
+      const last = load(K.lastSync, null);
+      html += '<div class="list"><div><span>Dropbox</span><span class="meta">' +
+        (syncState === "error" ? "Error: " + esc(syncError) : syncState === "busy" ? "Syncing…" : last ? "Synced " + esc(new Date(last).toLocaleString()) : "Connected") +
+        "</span></div></div>" +
+        '<div class="btn-row"><button class="pill primary" id="dbx-sync">Sync now</button></div>';
+    }
+    html += '<div class="list" style="margin-top:18px">' +
+      '<button id="discard"><span class="danger">Discard current workout</span></button>' +
+      (DBX.connected() ? '<button id="dbx-off"><span class="danger">Disconnect Dropbox</span></button>' : "") +
+      "</div>" +
+      '<p class="hint">Version ' + VERSION + ". Program changes come from program.json in Dropbox/Apps/LiftTracker.</p>";
+    openSheet("Settings", html, () => {
+      const on = (id, fn) => $(id) && $(id).addEventListener("click", fn);
+      on("dbx-open", async () => { window.open(await DBX.startAuth(), "_blank"); });
+      on("dbx-done", async () => {
+        const code = $("dbx-code").value;
+        if (!code.trim()) return toast("Paste the code first");
+        try { await DBX.finishAuth(code); toast("Connected"); closeSheet(); await sync(); } catch (e) { toast(e.message, 5000); }
+      });
+      on("dbx-sync", async () => { closeSheet(); await sync(true); });
+      on("dbx-off", () => { DBX.disconnect(); closeSheet(); render(); toast("Disconnected"); });
+      on("discard", () => { session = null; localStorage.removeItem(K.session); stopRest(); closeSheet(); render(); });
+    });
+  }
+
+  function mergeLogs(remote, local, deleted) {
+    const byId = new Map();
+    for (const w of remote?.workouts || []) byId.set(w.id, w);
+    for (const w of local.workouts) if (!byId.has(w.id)) byId.set(w.id, w);
+    for (const id of deleted) byId.delete(id);
+    const workouts = [...byId.values()].map(({ _pending, ...w }) => w)
+      .sort((a, b) => new Date(a.finished_at) - new Date(b.finished_at));
+    return { schema_version: 1, workouts };
+  }
+
+  let syncing = null;
+  function sync(loud) {
+    if (!DBX.connected() || !navigator.onLine) { renderSyncDot(); return Promise.resolve(); }
+    if (!syncing) syncing = doSync(loud).finally(() => (syncing = null));
+    return syncing;
+  }
+  async function doSync(loud) {
+    syncState = "busy"; renderSyncDot();
+    try {
+      // program.json: read only, created from the default once.
+      let p = await DBX.download("/program.json");
+      if (!p) {
+        const def = program || (await loadDefaultProgram());
+        try { await DBX.upload("/program.json", def, null); } catch (e) { if (!e.conflict) throw e; }
+        p = { data: def };
+      }
+      const problem = validateProgram(p.data);
+      if (problem) throw new Error(problem + ". Kept the last good program.");
+      program = p.data;
+      save(K.program, program);
+
+      // log.json: the phone is the only writer. Merge by id, upload against the rev just read.
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const remote = await DBX.download("/log.json");
+        const deleted = load(K.deleted, []);
+        const merged = mergeLogs(remote && remote.data, log, deleted);
+        const remoteIds = new Set((remote?.data?.workouts || []).map((w) => w.id));
+        const need = !remote || log.workouts.some((w) => !remoteIds.has(w.id)) || deleted.some((id) => remoteIds.has(id));
+        if (need) {
+          try { await DBX.upload("/log.json", merged, remote ? remote.rev : null); } catch (e) { if (e.conflict) continue; throw e; }
+        }
+        log = merged;
+        save(K.log, log);
+        localStorage.removeItem(K.deleted);
+        break;
+      }
+      save(K.lastSync, Date.now());
+      syncState = "ok"; syncError = "";
+      if (loud) toast("Synced");
+    } catch (e) {
+      syncState = "error"; syncError = e.message;
+      if (loud || !/fetch/i.test(e.message)) toast(e.message, 5000);
+    }
+    render();
+  }
+
+  // ---------- boot ----------
+  async function boot() {
+    if (!program) {
+      try { program = await loadDefaultProgram(); save(K.program, program); } catch { toast("Could not load the program"); }
+    }
+    render();
+    sync();
+    setInterval(renderElapsed, 15000);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") { sync(); if (session && session.touched) keepAwake(); }
+    });
+    window.addEventListener("online", () => sync());
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+  }
+
+  // Exposed for tests in the browser console.
+  window.LT = { weightFor: (id) => weightFor(id), nextWorkoutKey: () => nextWorkoutKey(), mergeLogs, validateProgram, version: VERSION };
+  boot();
+})();
