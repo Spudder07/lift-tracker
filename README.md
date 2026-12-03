@@ -65,7 +65,10 @@ toast. The app never writes to `programs/`.
   and double progression: weight goes up only when every set reaches `reps_max`; a set below
   `reps_min` is a miss, and `deload_after_failures` misses in a row at one weight deload.
 - `bodyweight: true` (exercise or slot) hides the weight; `per_side: true` labels reps "per side".
-- A workout may carry a `note`, shown as a banner at the top.
+- A workout may carry a `note`. Since v0.8.0 the app does not show it (his call); it is for agents.
+- Rest length: if he sets his own with −15 / +15 on the rest timer, that length is kept on the phone
+  and used for every countdown instead of `rest_seconds`, until he resets it in Settings. It is not
+  written to Dropbox.
 - `timed: true` on an exercise (or a workout slot) makes `reps` mean seconds per set, with no
   weight. Taps take 5 seconds off.
 - `exercises` is the full catalog, including lifts no current workout uses: their ids carry the

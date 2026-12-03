@@ -1,7 +1,7 @@
 // Lift Tracker. The phone logs reps; program.json (edited by agents) says what to lift.
 (function () {
   "use strict";
-  const VERSION = "0.7.0";
+  const VERSION = "0.8.0";
   const K = {
     program: "lt.program",
     log: "lt.log",
@@ -10,6 +10,7 @@
     lastSync: "lt.lastSync",
     programName: "lt.programName",
     programWarning: "lt.programWarning",
+    restSecs: "lt.restSecs",
   };
   const $ = (id) => document.getElementById(id);
   const load = (k, d) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } };
@@ -241,7 +242,6 @@
     $("title-sub").textContent = session.started_at ? fmtDay(session.started_at) : "Next up";
     let html = "";
     if (session.placeholder) html += '<div class="banner">This workout is a placeholder until your history is imported or your program is set.</div>';
-    if (session.wnote) html += '<div class="banner">' + esc(session.wnote) + "</div>";
     let lastGroup = null;
     session.exercises.forEach((e, ei) => {
       if (e.group !== lastGroup) {
@@ -366,6 +366,9 @@
   }
 
   let restTimer = null;
+  let restStart = 0, restLen = 0, restEnd = 0, restBeeped = false, restNext = "";
+  const programRest = () => { const rs = (program && program.rest_seconds) || {}; return rs.after_round ?? rs.after_success ?? 90; };
+  const clock = (a) => Math.floor(a / 60) + ":" + String(a % 60).padStart(2, "0");
   function startRest(e, si) {
     const nx = nextSet();
     if (!nx) return stopRest();
@@ -374,8 +377,9 @@
     const partners = e.group ? session.exercises.filter((x) => x.group === e.group) : [e];
     const roundDone = partners.every((x) => si >= x.sets.length || x.sets[si] != null);
     clearInterval(restTimer);
-    $("rest").classList.remove("hidden", "over");
+    $("rest").classList.remove("hidden", "over", "counting-up");
     if (!roundDone) {
+      $("rest").classList.add("counting-up");
       // Mid-superset: no rest, just point at the partner exercise and count up.
       const t0 = Date.now();
       $("rest-label").textContent = "Superset. Next: " + next;
@@ -385,25 +389,42 @@
       return;
     }
     const ok = partners.every((x) => si >= x.sets.length || x.sets[si] >= x.goal);
-    const secs = e.rest_seconds || (e.group && partners.length > 1 ? rs.after_round ?? rs.after_success ?? 90 : ok ? rs.after_success ?? 90 : rs.after_failure ?? 300);
-    const end = Date.now() + secs * 1000;
+    // His own rest length, set with the -15/+15 buttons, wins over the program's.
+    const secs = load(K.restSecs, null) || e.rest_seconds || (e.group && partners.length > 1 ? programRest() : ok ? rs.after_success ?? 90 : rs.after_failure ?? 300);
+    restStart = Date.now(); restLen = secs; restEnd = restStart + secs * 1000; restBeeped = false; restNext = next;
     $("rest-label").textContent = (ok || partners.length > 1 ? "Rest" : "Missed reps, rest longer") + ". Next: " + next;
-    let beeped = false;
-    const tick = () => {
-      const left = Math.round((end - Date.now()) / 1000);
-      const a = Math.abs(left);
-      $("rest-time").textContent = (left < 0 ? "+" : "") + Math.floor(a / 60) + ":" + String(a % 60).padStart(2, "0");
-      if (left <= 0 && !beeped) {
-        beeped = true;
-        $("rest").classList.add("over");
-        $("rest-label").textContent = "Go" + (next ? ". " + next : "");
-        beep();
-      }
-    };
-    tick();
-    restTimer = setInterval(tick, 500);
+    restTick();
+    restTimer = setInterval(restTick, 500);
   }
-  function stopRest() { clearInterval(restTimer); $("rest").classList.add("hidden"); }
+  function restTick() {
+    const left = Math.round((restEnd - Date.now()) / 1000);
+    $("rest-time").textContent = (left < 0 ? "+" : "") + clock(Math.abs(left));
+    if (left <= 0 && !restBeeped) {
+      restBeeped = true;
+      $("rest").classList.add("over");
+      $("rest-label").textContent = "Go" + (restNext ? ". " + restNext : "");
+      beep();
+    }
+  }
+  // Changes this rest by 15 seconds and keeps the new length for every rest after it.
+  function adjustRest(d) {
+    if (!restEnd || $("rest").classList.contains("counting-up")) return;
+    restLen = Math.min(600, Math.max(15, restLen + d));
+    restEnd = restStart + restLen * 1000;
+    save(K.restSecs, restLen);
+    if (restEnd > Date.now() && restBeeped) {
+      restBeeped = false;
+      $("rest").classList.remove("over");
+      $("rest-label").textContent = "Rest. Next: " + restNext;
+    }
+    restTick();
+    toast("Rest " + clock(restLen));
+  }
+  $("rest-minus").addEventListener("click", () => adjustRest(-15));
+  $("rest-plus").addEventListener("click", () => adjustRest(15));
+  // Pad the page by the dock's height so nothing scrolls under the timer or the buttons.
+  new ResizeObserver(() => document.documentElement.style.setProperty("--dock-h", $("dock").offsetHeight + "px")).observe($("dock"));
+  function stopRest() { clearInterval(restTimer); restEnd = 0; $("rest").classList.add("hidden"); }
   $("rest-close").addEventListener("click", stopRest);
 
   let audio = null;
@@ -601,6 +622,11 @@
         "</span></div></div>" +
         '<div class="btn-row"><button class="pill primary" id="dbx-sync">Sync now</button></div>';
     }
+    const mine = load(K.restSecs, null);
+    html += '<div class="list" style="margin-top:18px"><div><span>Rest between rounds</span><span class="meta">' +
+      clock(mine || programRest()) + (mine ? " (yours)" : " (program)") + "</span></div>" +
+      (mine ? '<button id="rest-reset"><span style="color:var(--accent)">Use program rest (' + clock(programRest()) + ")</span></button>" : "") +
+      "</div>" + '<p class="hint">Change it with −15 / +15 on the rest timer.</p>';
     html += '<div class="list" style="margin-top:18px">' +
       '<button id="discard"><span class="danger">Discard current workout</span></button>' +
       (DBX.connected() ? '<button id="dbx-off"><span class="danger">Disconnect Dropbox</span></button>' : "") +
@@ -618,6 +644,7 @@
       });
       on("dbx-sync", async () => { closeSheet(); await sync(true); });
       on("dbx-off", () => { DBX.disconnect(); closeSheet(); render(); toast("Disconnected"); });
+      on("rest-reset", () => { localStorage.removeItem(K.restSecs); closeSheet(); toast("Rest " + clock(programRest())); });
       on("discard", () => { session = null; localStorage.removeItem(K.session); stopRest(); closeSheet(); render(); });
     });
   }

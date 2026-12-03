@@ -31,17 +31,22 @@
 
   <main id="workout"></main>
 
-  <div id="rest" class="rest hidden" role="status">
-    <div class="rest-label" id="rest-label">Rest</div>
-    <div class="rest-time" id="rest-time">1:30</div>
-    <button id="rest-close" class="rest-close" aria-label="Dismiss timer">×</button>
-  </div>
-
-  <footer class="bottom">
-    <button id="btn-note" class="pill">Note</button>
-    <button id="btn-start" class="pill primary">Start</button>
-    <span id="elapsed" class="elapsed hidden">0m</span>
-    <button id="btn-finish" class="pill primary">Finish</button>
+  <footer class="bottom" id="dock">
+    <div id="rest" class="rest hidden" role="status">
+      <div class="rest-label" id="rest-label">Rest</div>
+      <div class="rest-row">
+        <button id="rest-minus" class="rest-adj" aria-label="15 seconds less rest">−15</button>
+        <div class="rest-time" id="rest-time">1:30</div>
+        <button id="rest-plus" class="rest-adj" aria-label="15 seconds more rest">+15</button>
+        <button id="rest-close" class="rest-close" aria-label="Dismiss timer">×</button>
+      </div>
+    </div>
+    <div class="bar">
+      <button id="btn-note" class="pill">Note</button>
+      <button id="btn-start" class="pill primary">Start</button>
+      <span id="elapsed" class="elapsed hidden">0m</span>
+      <button id="btn-finish" class="pill primary">Finish</button>
+    </div>
   </footer>
 
   <div id="sheet" class="sheet hidden" role="dialog" aria-modal="true">
