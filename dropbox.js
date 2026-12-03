@@ -112,6 +112,23 @@
     return res.json();
   }
 
+  // Files directly inside a folder; [] when the folder does not exist yet.
+  async function listFolder(path) {
+    const res = await fetch("https://api.dropboxapi.com/2/files/list_folder", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + (await accessToken()), "Content-Type": "application/json" },
+      body: JSON.stringify({ path }),
+    });
+    if (res.status === 409) {
+      const err = await res.json().catch(() => ({}));
+      if (String(err.error_summary || "").startsWith("path/not_found")) return [];
+      throw new Error("Dropbox: " + (err.error_summary || "list failed"));
+    }
+    if (!res.ok) throw new Error("Dropbox list failed (" + res.status + "): " + (await res.text()).slice(0, 300));
+    const json = await res.json();
+    return json.entries.filter((e) => e[".tag"] === "file").map((e) => ({ name: e.name, path: e.path_lower }));
+  }
+
   function disconnect() {
     const tok = localStorage.getItem(LS.access);
     if (tok) {
@@ -127,6 +144,7 @@
     finishAuth,
     download,
     upload,
+    listFolder,
     disconnect,
   };
 })();

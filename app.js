@@ -1,13 +1,15 @@
 // Lift Tracker. The phone logs reps; program.json (edited by agents) says what to lift.
 (function () {
   "use strict";
-  const VERSION = "0.4.1";
+  const VERSION = "0.5.0";
   const K = {
     program: "lt.program",
     log: "lt.log",
     deleted: "lt.deleted",
     session: "lt.session",
     lastSync: "lt.lastSync",
+    programName: "lt.programName",
+    programWarning: "lt.programWarning",
   };
   const $ = (id) => document.getElementById(id);
   const load = (k, d) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } };
@@ -58,6 +60,7 @@
         if (!p.exercises[slot.exercise]) return "workout " + key + " uses unknown exercise " + slot.exercise;
         const repsOk = slot.reps > 0 || (slot.reps_min > 0 && slot.reps_max >= slot.reps_min);
         if (!(slot.sets > 0) || !repsOk) return "workout " + key + ", " + slot.exercise + ": needs sets and reps (or reps_min and reps_max)";
+        if (slot.target != null && !(slot.target >= 1 && slot.target <= 15)) return "workout " + key + ", " + slot.exercise + ": target must be 1 to 15";
       }
     }
     return null;
@@ -111,6 +114,10 @@
     const ex = program.exercises[id];
     let last = null;
     for (const w of sortedLog()) for (const e of w.exercises) if (e.exercise === id) last = { ...e, at: w.finished_at };
+    // A preset target from Grok or Claude wins until a session of this lift is logged after it.
+    if (slot.target != null && (!last || (slot.target_set_at && new Date(slot.target_set_at) > new Date(last.at)))) {
+      return Math.min(15, Math.max(1, slot.target));
+    }
     if (!last || last.goal == null) return fresh;
     if (ex.weight_set_at && new Date(ex.weight_set_at) > new Date(last.at)) return fresh;
     if (range && last.weight != null && last.sets.every((r) => r >= last.target_reps)) return slot.reps_min;
@@ -537,7 +544,8 @@
       '<button id="discard"><span class="danger">Discard current workout</span></button>' +
       (DBX.connected() ? '<button id="dbx-off"><span class="danger">Disconnect Dropbox</span></button>' : "") +
       "</div>" +
-      '<p class="hint">Version ' + VERSION + ". Program changes come from program.json in Dropbox/Apps/LiftTracker.</p>";
+      '<p class="hint">Version ' + VERSION + ". Program: " + esc(load(K.programName, "built-in default")) + " in Dropbox/Apps/LiftTracker" +
+      (load(K.programWarning, "") ? '. <span class="danger">' + esc(load(K.programWarning, "")) + "</span>" : "") + ".</p>";
     openSheet("Settings", html, () => {
       const on = (id, fn) => $(id) && $(id).addEventListener("click", fn);
       // A real link, prepared before the tap: Safari blocks tabs opened after an async step.
@@ -572,17 +580,41 @@
   async function doSync(loud) {
     syncState = "busy"; renderSyncDot();
     try {
-      // program.json: read only, created from the default once.
-      let p = await DBX.download("/program.json");
-      if (!p) {
-        const def = program || (await loadDefaultProgram());
-        try { await DBX.upload("/program.json", def, null); } catch (e) { if (!e.conflict) throw e; }
-        p = { data: def };
+      // Program: the newest valid programs/program-*.json (agents only ever create new files there),
+      // falling back to the legacy program.json. A broken file is skipped, never used.
+      const skipped = [];
+      let chosen = null;
+      const files = (await DBX.listFolder("/programs"))
+        .filter((f) => /^program-.+\.json$/i.test(f.name))
+        .sort((a, b) => b.name.localeCompare(a.name));
+      for (const f of files.slice(0, 10)) {
+        let d = null;
+        try { d = await DBX.download(f.path); } catch (e) { skipped.push(f.name + ": " + e.message); continue; }
+        if (!d) continue;
+        const problem = validateProgram(d.data);
+        if (problem) { skipped.push(f.name + ": " + problem); continue; }
+        chosen = { data: d.data, name: f.name };
+        break;
       }
-      const problem = validateProgram(p.data);
-      if (problem) throw new Error(problem + ". Kept the last good program.");
-      program = p.data;
-      save(K.program, program);
+      if (!chosen) {
+        let p = await DBX.download("/program.json");
+        if (!p) {
+          const def = program || (await loadDefaultProgram());
+          try { await DBX.upload("/program.json", def, null); } catch (e) { if (!e.conflict) throw e; }
+          p = { data: def };
+        }
+        const problem = validateProgram(p.data);
+        if (problem) skipped.push("program.json: " + problem);
+        else chosen = { data: p.data, name: "program.json" };
+      }
+      const warning = skipped.length ? "Skipped " + skipped.join("; ") : "";
+      save(K.programWarning, warning);
+      if (warning) toast(warning + (chosen ? ". Using " + chosen.name : ". Kept the last good program"), 7000);
+      if (chosen) {
+        program = chosen.data;
+        save(K.program, program);
+        save(K.programName, chosen.name);
+      }
 
       // log.json: the phone is the only writer. Merge by id, upload against the rev just read.
       for (let attempt = 0; attempt < 3; attempt++) {
@@ -625,6 +657,7 @@
   }
 
   // Exposed for tests in the browser console.
-  window.LT = { weightFor: (id) => weightFor(id), nextWorkoutKey: () => nextWorkoutKey(), mergeLogs, validateProgram, version: VERSION };
+  window.LT = { weightFor: (id) => weightFor(id), nextWorkoutKey: () => nextWorkoutKey(), mergeLogs, validateProgram, version: VERSION,
+    sync: () => sync(true), session: () => session };
   boot();
 })();
