@@ -44,6 +44,10 @@ One writer per file is the whole concurrency model. Keep it that way.
 - `workouts.<key>.exercises[]`: `exercise` (an id from `exercises`), `sets`, `reps`.
   Optional `rest_seconds` overrides the global rest for that slot.
 - `placeholder: true` on a workout shows a "not confirmed" tag in the app.
+- `timed: true` on an exercise (or a workout slot) makes `reps` mean seconds per set, with no
+  weight. Taps take 5 seconds off.
+- `exercises` is the full catalog, including lifts no current workout uses: their ids carry the
+  history, so a new workout that reuses an id continues that lift's progression.
 
 ### How an agent changes the working weight
 
@@ -84,6 +88,12 @@ For each exercise, from its most recent logged session:
 
 `sets` holds reps completed per set; a set left untapped is recorded as `0`. `id` is unique and
 the app merges by it, so an imported history must give each workout its own id.
+
+## History import
+
+`tools/import_stronglifts.py <export.csv> <out_dir>` turns a StrongLifts CSV export into `log.json`
+and an exercise catalog. Keep the CSV and the output out of this public repo. The Dec 3, 2026
+import brought in 53 sessions (Mar 2024 to Sept 2026).
 
 ## Running it locally
 
